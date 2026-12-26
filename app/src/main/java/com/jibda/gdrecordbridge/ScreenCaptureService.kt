@@ -23,9 +23,24 @@ class ScreenCaptureService : Service() {
     companion object {
         const val ACTION_START = "GD_RECORD_START"
         const val ACTION_STOP = "GD_RECORD_STOP"
+
+        const val ACTION_STATUS_CHANGED =
+            "com.jibda.gdrecordbridge.STATUS_CHANGED"
+
+        const val EXTRA_RECORDING = "recording"
         const val EXTRA_RESULT_CODE = "resultCode"
         const val EXTRA_DATA = "data"
+
         private const val CHANNEL_ID = "gd_record_channel"
+        private const val PREFS = "gd_record_status"
+        private const val KEY_RECORDING = "recording"
+
+        fun isRecording(context: Context): Boolean {
+            return context.getSharedPreferences(
+                PREFS,
+                Context.MODE_PRIVATE
+            ).getBoolean(KEY_RECORDING, false)
+        }
     }
 
     private var projection: MediaProjection? = null
@@ -34,7 +49,9 @@ class ScreenCaptureService : Service() {
     private var recorder: MediaRecorder? = null
     private var fileDescriptor: ParcelFileDescriptor? = null
     private var outputUri: Uri? = null
-    private var cleaned = false
+
+    private var cleaned = true
+    private var recordingStarted = false
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -44,14 +61,39 @@ class ScreenCaptureService : Service() {
         startId: Int
     ): Int {
         when (intent?.action) {
-            ACTION_START -> startRecording(intent)
-            ACTION_STOP -> finishRecording(true)
+            ACTION_START -> {
+                if (!recordingStarted) {
+                    startRecording(intent)
+                }
+            }
+
+            ACTION_STOP -> {
+                finishRecording(true)
+            }
         }
+
         return START_NOT_STICKY
     }
 
+    private fun updateStatus(recording: Boolean) {
+        getSharedPreferences(
+            PREFS,
+            Context.MODE_PRIVATE
+        ).edit()
+            .putBoolean(KEY_RECORDING, recording)
+            .apply()
+
+        sendBroadcast(
+            Intent(ACTION_STATUS_CHANGED).apply {
+                setPackage(packageName)
+                putExtra(EXTRA_RECORDING, recording)
+            }
+        )
+    }
+
     private fun createNotification(): Notification {
-        val manager = getSystemService(NotificationManager::class.java)
+        val manager =
+            getSystemService(NotificationManager::class.java)
 
         if (Build.VERSION.SDK_INT >= 26) {
             manager.createNotificationChannel(
@@ -68,8 +110,10 @@ class ScreenCaptureService : Service() {
             if (Build.VERSION.SDK_INT >= 26) CHANNEL_ID else ""
         )
             .setContentTitle("GD Record")
-            .setContentText("최적화 녹화 중")
-            .setSmallIcon(android.R.drawable.presence_video_online)
+            .setContentText("녹화 중")
+            .setSmallIcon(
+                android.R.drawable.presence_video_online
+            )
             .build()
     }
 
@@ -96,22 +140,33 @@ class ScreenCaptureService : Service() {
                 startForeground(1, notification)
             }
 
-            val resultCode =
-                intent.getIntExtra(EXTRA_RESULT_CODE, Activity.RESULT_CANCELED)
+            val resultCode = intent.getIntExtra(
+                EXTRA_RESULT_CODE,
+                Activity.RESULT_CANCELED
+            )
 
             val data = if (Build.VERSION.SDK_INT >= 33) {
-                intent.getParcelableExtra(EXTRA_DATA, Intent::class.java)
+                intent.getParcelableExtra(
+                    EXTRA_DATA,
+                    Intent::class.java
+                )
             } else {
                 @Suppress("DEPRECATION")
                 intent.getParcelableExtra<Intent>(EXTRA_DATA)
-            } ?: throw IllegalStateException("화면 공유 데이터가 없습니다.")
+            } ?: throw IllegalStateException(
+                "화면 공유 데이터가 없습니다."
+            )
 
             val manager =
                 getSystemService(MEDIA_PROJECTION_SERVICE)
                     as MediaProjectionManager
 
-            projection = manager.getMediaProjection(resultCode, data)
-                ?: throw IllegalStateException("화면 공유를 시작할 수 없습니다.")
+            projection = manager.getMediaProjection(
+                resultCode,
+                data
+            ) ?: throw IllegalStateException(
+                "화면 공유를 시작할 수 없습니다."
+            )
 
             val metrics = android.util.DisplayMetrics()
 
@@ -122,15 +177,24 @@ class ScreenCaptureService : Service() {
             val originalWidth = metrics.widthPixels
             val originalHeight = metrics.heightPixels
 
-            // 긴 변 최대 1280, 짧은 변 최대 720
             val scale = minOf(
                 1f,
-                1280f / maxOf(originalWidth, originalHeight),
-                720f / minOf(originalWidth, originalHeight)
+                1280f / maxOf(
+                    originalWidth,
+                    originalHeight
+                ),
+                720f / minOf(
+                    originalWidth,
+                    originalHeight
+                )
             )
 
-            val width = ((originalWidth * scale).toInt()) and -2
-            val height = ((originalHeight * scale).toInt()) and -2
+            val width =
+                ((originalWidth * scale).toInt()) and -2
+
+            val height =
+                ((originalHeight * scale).toInt()) and -2
+
             val density = metrics.densityDpi
 
             val timestamp = SimpleDateFormat(
@@ -143,7 +207,10 @@ class ScreenCaptureService : Service() {
                     MediaStore.Video.Media.DISPLAY_NAME,
                     "GDRecord_$timestamp.mp4"
                 )
-                put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
+                put(
+                    MediaStore.Video.Media.MIME_TYPE,
+                    "video/mp4"
+                )
                 put(
                     MediaStore.Video.Media.RELATIVE_PATH,
                     "Movies/GDRecord"
@@ -153,12 +220,16 @@ class ScreenCaptureService : Service() {
             outputUri = contentResolver.insert(
                 MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
                 values
-            ) ?: throw IllegalStateException("영상 파일을 만들 수 없습니다.")
+            ) ?: throw IllegalStateException(
+                "영상 파일을 만들 수 없습니다."
+            )
 
             fileDescriptor = contentResolver.openFileDescriptor(
                 outputUri!!,
                 "w"
-            ) ?: throw IllegalStateException("영상 파일을 열 수 없습니다.")
+            ) ?: throw IllegalStateException(
+                "영상 파일을 열 수 없습니다."
+            )
 
             recorder = if (Build.VERSION.SDK_INT >= 31) {
                 MediaRecorder(this)
@@ -171,7 +242,9 @@ class ScreenCaptureService : Service() {
                 setAudioSource(MediaRecorder.AudioSource.MIC)
                 setVideoSource(MediaRecorder.VideoSource.SURFACE)
 
-                setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
+                setOutputFormat(
+                    MediaRecorder.OutputFormat.MPEG_4
+                )
 
                 setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
                 setAudioSamplingRate(44100)
@@ -183,15 +256,19 @@ class ScreenCaptureService : Service() {
                 setVideoFrameRate(30)
                 setVideoEncodingBitRate(6_000_000)
 
-                setOutputFile(fileDescriptor!!.fileDescriptor)
+                setOutputFile(
+                    fileDescriptor!!.fileDescriptor
+                )
+
                 prepare()
             }
 
-            projectionCallback = object : MediaProjection.Callback() {
-                override fun onStop() {
-                    finishRecording(false)
+            projectionCallback =
+                object : MediaProjection.Callback() {
+                    override fun onStop() {
+                        finishRecording(false)
+                    }
                 }
-            }
 
             projection?.registerCallback(
                 projectionCallback!!,
@@ -207,19 +284,37 @@ class ScreenCaptureService : Service() {
                 recorder?.surface,
                 null,
                 null
-            ) ?: throw IllegalStateException("화면 캡처를 시작할 수 없습니다.")
+            ) ?: throw IllegalStateException(
+                "화면 캡처를 시작할 수 없습니다."
+            )
 
             recorder?.start()
 
+            recordingStarted = true
+            updateStatus(true)
+
+            android.util.Log.i(
+                "GDRecord",
+                "Recording started"
+            )
+
         } catch (e: Exception) {
-            android.util.Log.e("GDRecord", "녹화 시작 실패", e)
+            android.util.Log.e(
+                "GDRecord",
+                "녹화 시작 실패",
+                e
+            )
             finishRecording(true)
         }
     }
 
     private fun finishRecording(stopProjection: Boolean) {
         if (cleaned) return
+
         cleaned = true
+        recordingStarted = false
+
+        var saveSucceeded = false
 
         try {
             virtualDisplay?.release()
@@ -227,8 +322,14 @@ class ScreenCaptureService : Service() {
 
             try {
                 recorder?.stop()
+                saveSucceeded = true
             } catch (e: Exception) {
-                android.util.Log.e("GDRecord", "영상 마무리 실패", e)
+                android.util.Log.e(
+                    "GDRecord",
+                    "영상 마무리 실패",
+                    e
+                )
+
                 outputUri?.let {
                     contentResolver.delete(it, null, null)
                 }
@@ -254,11 +355,26 @@ class ScreenCaptureService : Service() {
             outputUri = null
 
         } catch (e: Exception) {
-            android.util.Log.e("GDRecord", "정리 실패", e)
+            android.util.Log.e(
+                "GDRecord",
+                "정리 실패",
+                e
+            )
+        } finally {
+            updateStatus(false)
+
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            stopSelf()
         }
 
-        stopForeground(STOP_FOREGROUND_REMOVE)
-        stopSelf()
+        android.util.Log.i(
+            "GDRecord",
+            if (saveSucceeded) {
+                "Recording saved"
+            } else {
+                "Recording stopped without saved video"
+            }
+        )
     }
 
     override fun onDestroy() {

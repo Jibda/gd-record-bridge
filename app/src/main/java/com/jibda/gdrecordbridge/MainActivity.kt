@@ -6,7 +6,6 @@ import android.app.Activity
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.media.projection.MediaProjectionManager
-import android.net.Uri
 import android.os.Bundle
 import android.view.Gravity
 import android.widget.Button
@@ -24,6 +23,7 @@ class MainActivity : Activity() {
     private val audioPermissionCode = 1002
 
     private var launchedByLink = false
+    private var permissionFlowActive = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -67,27 +67,42 @@ class MainActivity : Activity() {
         handleLink(intent)
     }
 
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleLink(intent)
+    }
+
     private fun handleLink(intent: Intent?) {
         if (intent?.action != Intent.ACTION_VIEW) return
 
-        val uri: Uri = intent.data ?: return
+        when {
+            intent.data?.scheme == "gdrecordbridge" &&
+            intent.data?.host == "start" -> {
+                launchedByLink = true
+                statusText.text = "녹화 권한 요청 중"
+                requestAudioPermission()
+            }
 
-        if (uri.scheme != "gdrecordbridge") return
+            intent.data?.scheme == "gdrecordbridge" &&
+            intent.data?.host == "stop" -> {
+                val serviceIntent = Intent(
+                    this,
+                    ScreenCaptureService::class.java
+                ).apply {
+                    action = ScreenCaptureService.ACTION_STOP
+                }
 
-        launchedByLink = true
-
-        when (uri.host) {
-            "start" -> requestAudioPermission()
-
-            "stop" -> stopRecordingFromLink()
-
-            else -> {
-                launchedByLink = false
+                startService(serviceIntent)
+                finish()
             }
         }
     }
 
     private fun requestAudioPermission() {
+        if (permissionFlowActive) return
+        permissionFlowActive = true
+
         if (
             checkSelfPermission(Manifest.permission.RECORD_AUDIO)
             == PackageManager.PERMISSION_GRANTED
@@ -119,17 +134,22 @@ class MainActivity : Activity() {
             ) {
                 requestScreenCapture()
             } else {
+                permissionFlowActive = false
                 statusText.text = "마이크 권한이 거부됨"
-                if (launchedByLink) finish()
+                Toast.makeText(
+                    this,
+                    "마이크 권한이 필요합니다.",
+                    Toast.LENGTH_LONG
+                ).show()
             }
         }
     }
 
     private fun requestScreenCapture() {
-        val captureIntent =
-            projectionManager.createScreenCaptureIntent()
-
-        startActivityForResult(captureIntent, requestCode)
+        startActivityForResult(
+            projectionManager.createScreenCaptureIntent(),
+            requestCode
+        )
     }
 
     @Deprecated("Deprecated in Android")
@@ -141,6 +161,8 @@ class MainActivity : Activity() {
         super.onActivityResult(requestCode, resultCode, data)
 
         if (requestCode != this.requestCode) return
+
+        permissionFlowActive = false
 
         if (resultCode == RESULT_OK && data != null) {
             val serviceIntent = Intent(
@@ -163,57 +185,20 @@ class MainActivity : Activity() {
 
                 statusText.text = "녹화 시작 요청됨"
                 recordButton.text = "녹화 중지"
-                recordButton.setOnClickListener {
-                    stopRecording()
-                }
 
                 if (launchedByLink) {
                     finish()
                 }
             } catch (e: Exception) {
                 statusText.text = "서비스 시작 실패"
-
                 Toast.makeText(
                     this,
                     e.message ?: "알 수 없는 오류",
                     Toast.LENGTH_LONG
                 ).show()
-
-                if (launchedByLink) finish()
             }
         } else {
             statusText.text = "화면 녹화 권한 거부됨"
-
-            if (launchedByLink) finish()
-        }
-    }
-
-    private fun stopRecordingFromLink() {
-        val serviceIntent = Intent(
-            this,
-            ScreenCaptureService::class.java
-        ).apply {
-            action = ScreenCaptureService.ACTION_STOP
-        }
-
-        startService(serviceIntent)
-        finish()
-    }
-
-    private fun stopRecording() {
-        val serviceIntent = Intent(
-            this,
-            ScreenCaptureService::class.java
-        ).apply {
-            action = ScreenCaptureService.ACTION_STOP
-        }
-
-        startService(serviceIntent)
-
-        statusText.text = "녹화 종료 요청됨"
-        recordButton.text = "화면 녹화 시작"
-        recordButton.setOnClickListener {
-            requestAudioPermission()
         }
     }
 }

@@ -31,4 +31,5 @@
             android:foregroundServiceType="mediaProjection|microphone" />
 
     </application>
+
 </manifest>

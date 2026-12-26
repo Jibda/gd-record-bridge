@@ -1,8 +1,10 @@
 
 package com.jibda.gdrecordbridge
 
+import android.Manifest
 import android.app.Activity
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.media.projection.MediaProjectionManager
 import android.os.Bundle
 import android.view.Gravity
@@ -10,7 +12,6 @@ import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
-import android.content.Context
 
 class MainActivity : Activity() {
 
@@ -19,6 +20,7 @@ class MainActivity : Activity() {
     private lateinit var projectionManager: MediaProjectionManager
 
     private val requestCode = 1001
+    private val audioPermissionCode = 1002
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -49,10 +51,7 @@ class MainActivity : Activity() {
         recordButton = Button(this).apply {
             text = "화면 녹화 시작"
             setOnClickListener {
-                val intent =
-                    projectionManager.createScreenCaptureIntent()
-
-                startActivityForResult(intent, requestCode)
+                requestAudioPermission()
             }
         }
 
@@ -61,6 +60,53 @@ class MainActivity : Activity() {
         layout.addView(recordButton)
 
         setContentView(layout)
+    }
+
+    private fun requestAudioPermission() {
+        if (
+            checkSelfPermission(Manifest.permission.RECORD_AUDIO)
+            == PackageManager.PERMISSION_GRANTED
+        ) {
+            requestScreenCapture()
+        } else {
+            requestPermissions(
+                arrayOf(Manifest.permission.RECORD_AUDIO),
+                audioPermissionCode
+            )
+        }
+    }
+
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray
+    ) {
+        super.onRequestPermissionsResult(
+            requestCode,
+            permissions,
+            grantResults
+        )
+
+        if (requestCode == audioPermissionCode) {
+            if (
+                grantResults.isNotEmpty() &&
+                grantResults[0] == PackageManager.PERMISSION_GRANTED
+            ) {
+                requestScreenCapture()
+            } else {
+                statusText.text = "마이크 권한이 거부됨"
+                Toast.makeText(
+                    this,
+                    "마이크 권한을 허용해야 합니다.",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
+        }
+    }
+
+    private fun requestScreenCapture() {
+        val intent = projectionManager.createScreenCaptureIntent()
+        startActivityForResult(intent, requestCode)
     }
 
     @Deprecated("Deprecated in Android")
@@ -105,7 +151,7 @@ class MainActivity : Activity() {
                 ).show()
             }
         } else {
-            statusText.text = "권한 거부됨"
+            statusText.text = "화면 녹화 권한 거부됨"
         }
     }
 
@@ -122,9 +168,7 @@ class MainActivity : Activity() {
         statusText.text = "녹화 종료 요청됨"
         recordButton.text = "화면 녹화 시작"
         recordButton.setOnClickListener {
-            val captureIntent =
-                projectionManager.createScreenCaptureIntent()
-            startActivityForResult(captureIntent, requestCode)
+            requestAudioPermission()
         }
     }
 }

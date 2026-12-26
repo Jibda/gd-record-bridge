@@ -68,7 +68,7 @@ class ScreenCaptureService : Service() {
             if (Build.VERSION.SDK_INT >= 26) CHANNEL_ID else ""
         )
             .setContentTitle("GD Record")
-            .setContentText("60FPS 영상과 오디오 녹화 중")
+            .setContentText("최적화 녹화 중")
             .setSmallIcon(android.R.drawable.presence_video_online)
             .build()
     }
@@ -119,8 +119,18 @@ class ScreenCaptureService : Service() {
             (getSystemService(WINDOW_SERVICE) as WindowManager)
                 .defaultDisplay.getRealMetrics(metrics)
 
-            val width = metrics.widthPixels and -2
-            val height = metrics.heightPixels and -2
+            val originalWidth = metrics.widthPixels
+            val originalHeight = metrics.heightPixels
+
+            // 긴 변 최대 1280, 짧은 변 최대 720
+            val scale = minOf(
+                1f,
+                1280f / maxOf(originalWidth, originalHeight),
+                720f / minOf(originalWidth, originalHeight)
+            )
+
+            val width = ((originalWidth * scale).toInt()) and -2
+            val height = ((originalHeight * scale).toInt()) and -2
             val density = metrics.densityDpi
 
             val timestamp = SimpleDateFormat(
@@ -170,12 +180,8 @@ class ScreenCaptureService : Service() {
 
                 setVideoEncoder(MediaRecorder.VideoEncoder.H264)
                 setVideoSize(width, height)
-
-                // 60FPS 설정
-                setVideoFrameRate(60)
-
-                // 16Mbps 영상 비트레이트
-                setVideoEncodingBitRate(16_000_000)
+                setVideoFrameRate(30)
+                setVideoEncodingBitRate(6_000_000)
 
                 setOutputFile(fileDescriptor!!.fileDescriptor)
                 prepare()

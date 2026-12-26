@@ -1,4 +1,3 @@
-
 package com.jibda.gdrecordbridge
 
 import android.app.Activity
@@ -13,7 +12,6 @@ import android.content.pm.ServiceInfo
 import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
 import android.media.MediaRecorder
-import android.media.audiofx.NoiseSuppressor
 import android.media.projection.MediaProjection
 import android.media.projection.MediaProjectionManager
 import android.os.Build
@@ -55,7 +53,6 @@ class ScreenCaptureService : Service() {
     private var projectionCallback: MediaProjection.Callback? = null
     private var virtualDisplay: VirtualDisplay? = null
     private var recorder: MediaRecorder? = null
-    private var noiseSuppressor: NoiseSuppressor? = null
     private var fileDescriptor: ParcelFileDescriptor? = null
     private var outputUri: Uri? = null
 
@@ -69,7 +66,6 @@ class ScreenCaptureService : Service() {
         flags: Int,
         startId: Int
     ): Int {
-
         when (intent?.action) {
             ACTION_START -> {
                 if (!recordingStarted) {
@@ -86,9 +82,7 @@ class ScreenCaptureService : Service() {
             }
 
             else -> {
-                if (cleaned) {
-                    stopSelf()
-                }
+                if (cleaned) stopSelf()
             }
         }
 
@@ -259,37 +253,6 @@ class ScreenCaptureService : Service() {
                 prepare()
             }
 
-            // 마이크 잡음 억제 기능
-            try {
-                val audioSessionId = recorder!!.audioSessionId
-
-                if (NoiseSuppressor.isAvailable()) {
-                    noiseSuppressor =
-                        NoiseSuppressor.create(audioSessionId)
-
-                    noiseSuppressor?.enabled = true
-
-                    Log.i(
-                        TAG,
-                        "NoiseSuppressor enabled"
-                    )
-                } else {
-                    Log.w(
-                        TAG,
-                        "NoiseSuppressor not available"
-                    )
-                }
-            } catch (e: Exception) {
-                Log.e(
-                    TAG,
-                    "NoiseSuppressor initialization failed",
-                    e
-                )
-
-                noiseSuppressor?.release()
-                noiseSuppressor = null
-            }
-
             projectionCallback =
                 object : MediaProjection.Callback() {
                     override fun onStop() {
@@ -359,9 +322,6 @@ class ScreenCaptureService : Service() {
             recorder?.release()
             recorder = null
 
-            noiseSuppressor?.release()
-            noiseSuppressor = null
-
             projectionCallback?.let {
                 projection?.unregisterCallback(it)
             }
@@ -382,13 +342,6 @@ class ScreenCaptureService : Service() {
         } catch (e: Exception) {
             Log.e(TAG, "Cleanup failed", e)
         } finally {
-            try {
-                noiseSuppressor?.release()
-            } catch (_: Exception) {
-            }
-
-            noiseSuppressor = null
-
             try {
                 stopForeground(STOP_FOREGROUND_REMOVE)
             } catch (_: Exception) {

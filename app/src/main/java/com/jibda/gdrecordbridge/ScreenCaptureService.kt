@@ -9,11 +9,13 @@ import android.hardware.display.VirtualDisplay
 import android.media.MediaRecorder
 import android.media.projection.MediaProjection
 import android.media.projection.MediaProjectionManager
+import android.net.LocalServerSocket
 import android.os.*
 import android.provider.MediaStore
 import android.content.ContentValues
 import android.net.Uri
 import android.view.WindowManager
+import java.io.*
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -35,6 +37,8 @@ class ScreenCaptureService : Service() {
         private const val PREFS = "gd_record_status"
         private const val KEY_RECORDING = "recording"
 
+        const val SOCKET_NAME = "gd_record_bridge"
+
         fun isRecording(context: Context): Boolean {
             return context.getSharedPreferences(
                 PREFS,
@@ -50,8 +54,17 @@ class ScreenCaptureService : Service() {
     private var fileDescriptor: ParcelFileDescriptor? = null
     private var outputUri: Uri? = null
 
-    private var cleaned = true
+    @Volatile
     private var recordingStarted = false
+
+    @Volatile
+    private var serverRunning = false
+
+    private var cleaned = true
+    private var commandServer: LocalServerSocket? = null
+    private var serverThread: Thread? = null
+
+    private val mainHandler = Handler(Looper.getMainLooper())
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -67,9 +80,7 @@ class ScreenCaptureService : Service() {
                 }
             }
 
-            ACTION_STOP -> {
-                finishRecording(true)
-            }
+            ACTION_STOP -> finishRecording(true)
         }
 
         return START_NOT_STICKY
@@ -121,24 +132,18 @@ class ScreenCaptureService : Service() {
         try {
             cleaned = false
 
-            val notification = createNotification()
-
-            if (Build.VERSION.SDK_INT >= 30) {
-                startForeground(
-                    1,
-                    notification,
+            startForeground(
+                1,
+                createNotification(),
+                if (Build.VERSION.SDK_INT >= 30) {
                     ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION or
                         ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
-                )
-            } else if (Build.VERSION.SDK_INT >= 29) {
-                startForeground(
-                    1,
-                    notification,
+                } else if (Build.VERSION.SDK_INT >= 29) {
                     ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
-                )
-            } else {
-                startForeground(1, notification)
-            }
+                } else {
+                    0
+                }
+            )
 
             val resultCode = intent.getIntExtra(
                 EXTRA_RESULT_CODE,
@@ -179,14 +184,8 @@ class ScreenCaptureService : Service() {
 
             val scale = minOf(
                 1f,
-                1280f / maxOf(
-                    originalWidth,
-                    originalHeight
-                ),
-                720f / minOf(
-                    originalWidth,
-                    originalHeight
-                )
+                1280f / maxOf(originalWidth, originalHeight),
+                720f / minOf(originalWidth, originalHeight)
             )
 
             val width =
@@ -241,10 +240,7 @@ class ScreenCaptureService : Service() {
             recorder?.apply {
                 setAudioSource(MediaRecorder.AudioSource.MIC)
                 setVideoSource(MediaRecorder.VideoSource.SURFACE)
-
-                setOutputFormat(
-                    MediaRecorder.OutputFormat.MPEG_4
-                )
+                setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
 
                 setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
                 setAudioSamplingRate(44100)
@@ -256,10 +252,7 @@ class ScreenCaptureService : Service() {
                 setVideoFrameRate(30)
                 setVideoEncodingBitRate(6_000_000)
 
-                setOutputFile(
-                    fileDescriptor!!.fileDescriptor
-                )
-
+                setOutputFile(fileDescriptor!!.fileDescriptor)
                 prepare()
             }
 
@@ -272,7 +265,7 @@ class ScreenCaptureService : Service() {
 
             projection?.registerCallback(
                 projectionCallback!!,
-                Handler(Looper.getMainLooper())
+                mainHandler
             )
 
             virtualDisplay = projection?.createVirtualDisplay(
@@ -293,6 +286,8 @@ class ScreenCaptureService : Service() {
             recordingStarted = true
             updateStatus(true)
 
+            startCommandServer()
+
             android.util.Log.i(
                 "GDRecord",
                 "Recording started"
@@ -308,11 +303,77 @@ class ScreenCaptureService : Service() {
         }
     }
 
+    private fun startCommandServer() {
+        serverRunning = true
+
+        commandServer = LocalServerSocket(SOCKET_NAME)
+
+        serverThread = Thread {
+            try {
+                while (serverRunning) {
+                    val client = commandServer?.accept() ?: break
+
+                    client.use { socket ->
+                        val reader = BufferedReader(
+                            InputStreamReader(socket.inputStream)
+                        )
+
+                        val writer = BufferedWriter(
+                            OutputStreamWriter(socket.outputStream)
+                        )
+
+                        when (reader.readLine()) {
+                            "STATUS" -> {
+                                writer.write(
+                                    if (recordingStarted) {
+                                        "RECORDING\n"
+                                    } else {
+                                        "IDLE\n"
+                                    }
+                                )
+                                writer.flush()
+                            }
+
+                            "STOP" -> {
+                                writer.write("STOPPING\n")
+                                writer.flush()
+
+                                mainHandler.postDelayed({
+                                    finishRecording(true)
+                                }, 150)
+                            }
+                        }
+                    }
+                }
+            } catch (e: IOException) {
+                if (serverRunning) {
+                    android.util.Log.e(
+                        "GDRecord",
+                        "명령 서버 오류",
+                        e
+                    )
+                }
+            }
+        }.apply {
+            name = "GDRecordCommandServer"
+            start()
+        }
+    }
+
     private fun finishRecording(stopProjection: Boolean) {
         if (cleaned) return
 
         cleaned = true
         recordingStarted = false
+
+        serverRunning = false
+
+        try {
+            commandServer?.close()
+        } catch (_: Exception) {
+        }
+
+        commandServer = null
 
         var saveSucceeded = false
 
@@ -341,6 +402,7 @@ class ScreenCaptureService : Service() {
             projectionCallback?.let {
                 projection?.unregisterCallback(it)
             }
+
             projectionCallback = null
 
             if (stopProjection) {
@@ -379,6 +441,14 @@ class ScreenCaptureService : Service() {
 
     override fun onDestroy() {
         finishRecording(true)
+
+        serverRunning = false
+
+        try {
+            commandServer?.close()
+        } catch (_: Exception) {
+        }
+
         super.onDestroy()
     }
 }

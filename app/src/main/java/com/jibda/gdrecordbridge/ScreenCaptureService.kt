@@ -1,8 +1,14 @@
 
 package com.jibda.gdrecordbridge
 
-import android.app.*
-import android.content.*
+import android.app.Activity
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.Service
+import android.content.ContentValues
+import android.content.Context
+import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
@@ -10,11 +16,15 @@ import android.media.MediaRecorder
 import android.media.audiofx.NoiseSuppressor
 import android.media.projection.MediaProjection
 import android.media.projection.MediaProjectionManager
-import android.os.*
+import android.os.Build
+import android.os.Handler
+import android.os.IBinder
+import android.os.Looper
+import android.os.ParcelFileDescriptor
 import android.provider.MediaStore
-import android.content.ContentValues
 import android.net.Uri
 import android.view.WindowManager
+import android.util.Log
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -28,6 +38,7 @@ class ScreenCaptureService : Service() {
         const val EXTRA_RESULT_CODE = "resultCode"
         const val EXTRA_DATA = "data"
 
+        private const val TAG = "GDRecord"
         private const val CHANNEL_ID = "gd_record_channel"
         private const val PREFS = "gd_record_status"
         private const val KEY_RECORDING = "recording"
@@ -58,6 +69,7 @@ class ScreenCaptureService : Service() {
         flags: Int,
         startId: Int
     ): Int {
+
         when (intent?.action) {
             ACTION_START -> {
                 if (!recordingStarted) {
@@ -74,7 +86,9 @@ class ScreenCaptureService : Service() {
             }
 
             else -> {
-                if (cleaned) stopSelf()
+                if (cleaned) {
+                    stopSelf()
+                }
             }
         }
 
@@ -138,17 +152,18 @@ class ScreenCaptureService : Service() {
                 Activity.RESULT_CANCELED
             )
 
-            val data = if (Build.VERSION.SDK_INT >= 33) {
-                intent.getParcelableExtra(
-                    EXTRA_DATA,
-                    Intent::class.java
+            val data: Intent =
+                if (Build.VERSION.SDK_INT >= 33) {
+                    intent.getParcelableExtra(
+                        EXTRA_DATA,
+                        Intent::class.java
+                    )
+                } else {
+                    @Suppress("DEPRECATION")
+                    intent.getParcelableExtra<Intent>(EXTRA_DATA)
+                } ?: throw IllegalStateException(
+                    "화면 공유 데이터가 없습니다."
                 )
-            } else {
-                @Suppress("DEPRECATION")
-                intent.getParcelableExtra<Intent>(EXTRA_DATA)
-            } ?: throw IllegalStateException(
-                "화면 공유 데이터가 없습니다."
-            )
 
             val manager =
                 getSystemService(MEDIA_PROJECTION_SERVICE)
@@ -246,29 +261,31 @@ class ScreenCaptureService : Service() {
 
             // 마이크 잡음 억제 기능
             try {
+                val audioSessionId = recorder!!.audioSessionId
+
                 if (NoiseSuppressor.isAvailable()) {
-                    noiseSuppressor = NoiseSuppressor.create(
-                        recorder!!.audioSessionId
-                    )
+                    noiseSuppressor =
+                        NoiseSuppressor.create(audioSessionId)
 
                     noiseSuppressor?.enabled = true
 
-                    android.util.Log.i(
-                        "GDRecord",
-                        "Noise suppressor enabled"
+                    Log.i(
+                        TAG,
+                        "NoiseSuppressor enabled"
                     )
                 } else {
-                    android.util.Log.w(
-                        "GDRecord",
-                        "Noise suppressor unavailable"
+                    Log.w(
+                        TAG,
+                        "NoiseSuppressor not available"
                     )
                 }
             } catch (e: Exception) {
-                android.util.Log.e(
-                    "GDRecord",
-                    "Noise suppressor setup failed",
+                Log.e(
+                    TAG,
+                    "NoiseSuppressor initialization failed",
                     e
                 )
+
                 noiseSuppressor?.release()
                 noiseSuppressor = null
             }
@@ -303,17 +320,10 @@ class ScreenCaptureService : Service() {
             recordingStarted = true
             updateStatus(true)
 
-            android.util.Log.i(
-                "GDRecord",
-                "Recording started"
-            )
+            Log.i(TAG, "Recording started")
 
         } catch (e: Exception) {
-            android.util.Log.e(
-                "GDRecord",
-                "Recording start failed",
-                e
-            )
+            Log.e(TAG, "Recording start failed", e)
             finishRecording(true)
         }
     }
@@ -335,8 +345,8 @@ class ScreenCaptureService : Service() {
                 recorder?.stop()
                 saveSucceeded = true
             } catch (e: Exception) {
-                android.util.Log.e(
-                    "GDRecord",
+                Log.e(
+                    TAG,
                     "Video finalization failed",
                     e
                 )
@@ -370,21 +380,25 @@ class ScreenCaptureService : Service() {
             outputUri = null
 
         } catch (e: Exception) {
-            android.util.Log.e(
-                "GDRecord",
-                "Cleanup failed",
-                e
-            )
+            Log.e(TAG, "Cleanup failed", e)
         } finally {
-            noiseSuppressor?.release()
+            try {
+                noiseSuppressor?.release()
+            } catch (_: Exception) {
+            }
+
             noiseSuppressor = null
 
-            stopForeground(STOP_FOREGROUND_REMOVE)
+            try {
+                stopForeground(STOP_FOREGROUND_REMOVE)
+            } catch (_: Exception) {
+            }
+
             stopSelf()
         }
 
-        android.util.Log.i(
-            "GDRecord",
+        Log.i(
+            TAG,
             if (saveSucceeded) {
                 "Recording saved"
             } else {

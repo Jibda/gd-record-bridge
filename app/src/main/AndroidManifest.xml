@@ -30,6 +30,19 @@
                 <data
                     android:scheme="gdrecordbridge"
                     android:host="start" />
+            </intent-filter>
+
+        </activity>
+
+        <activity
+            android:name=".StopActivity"
+            android:exported="true"
+            android:theme="@android:style/Theme.NoDisplay">
+
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
                 <data
                     android:scheme="gdrecordbridge"
                     android:host="stop" />

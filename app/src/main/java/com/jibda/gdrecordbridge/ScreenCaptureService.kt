@@ -68,7 +68,7 @@ class ScreenCaptureService : Service() {
             if (Build.VERSION.SDK_INT >= 26) CHANNEL_ID else ""
         )
             .setContentTitle("GD Record")
-            .setContentText("영상과 마이크 녹음 중")
+            .setContentText("60FPS 영상과 오디오 녹화 중")
             .setSmallIcon(android.R.drawable.presence_video_online)
             .build()
     }
@@ -170,8 +170,12 @@ class ScreenCaptureService : Service() {
 
                 setVideoEncoder(MediaRecorder.VideoEncoder.H264)
                 setVideoSize(width, height)
-                setVideoFrameRate(30)
-                setVideoEncodingBitRate(8_000_000)
+
+                // 60FPS 설정
+                setVideoFrameRate(60)
+
+                // 16Mbps 영상 비트레이트
+                setVideoEncodingBitRate(16_000_000)
 
                 setOutputFile(fileDescriptor!!.fileDescriptor)
                 prepare()

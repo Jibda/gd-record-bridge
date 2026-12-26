@@ -15,7 +15,8 @@
 
         <activity
             android:name=".MainActivity"
-            android:exported="true">
+            android:exported="true"
+            android:launchMode="singleTop">
 
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
@@ -29,6 +30,9 @@
                 <data
                     android:scheme="gdrecordbridge"
                     android:host="start" />
+                <data
+                    android:scheme="gdrecordbridge"
+                    android:host="stop" />
             </intent-filter>
 
         </activity>

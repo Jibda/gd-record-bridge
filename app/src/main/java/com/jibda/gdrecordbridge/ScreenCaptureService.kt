@@ -26,9 +26,6 @@ class ScreenCaptureService : Service() {
         const val ACTION_START = "GD_RECORD_START"
         const val ACTION_STOP = "GD_RECORD_STOP"
 
-        const val ACTION_STATUS_CHANGED =
-            "com.jibda.gdrecordbridge.STATUS_CHANGED"
-
         const val EXTRA_RECORDING = "recording"
         const val EXTRA_RESULT_CODE = "resultCode"
         const val EXTRA_DATA = "data"
@@ -80,7 +77,9 @@ class ScreenCaptureService : Service() {
                 }
             }
 
-            ACTION_STOP -> finishRecording(true)
+            ACTION_STOP -> {
+                finishRecording(true)
+            }
         }
 
         return START_NOT_STICKY
@@ -93,13 +92,6 @@ class ScreenCaptureService : Service() {
         ).edit()
             .putBoolean(KEY_RECORDING, recording)
             .apply()
-
-        sendBroadcast(
-            Intent(ACTION_STATUS_CHANGED).apply {
-                setPackage(packageName)
-                putExtra(EXTRA_RECORDING, recording)
-            }
-        )
     }
 
     private fun createNotification(): Notification {
@@ -128,6 +120,64 @@ class ScreenCaptureService : Service() {
             .build()
     }
 
+    private fun startCommandServer() {
+        if (serverRunning) return
+
+        commandServer = LocalServerSocket(SOCKET_NAME)
+        serverRunning = true
+
+        serverThread = Thread {
+            try {
+                while (serverRunning) {
+                    val client = commandServer?.accept() ?: break
+
+                    client.use { socket ->
+                        val reader = BufferedReader(
+                            InputStreamReader(socket.inputStream)
+                        )
+
+                        val writer = BufferedWriter(
+                            OutputStreamWriter(socket.outputStream)
+                        )
+
+                        when (reader.readLine()) {
+                            "STATUS" -> {
+                                writer.write(
+                                    if (recordingStarted) {
+                                        "RECORDING\n"
+                                    } else {
+                                        "IDLE\n"
+                                    }
+                                )
+                                writer.flush()
+                            }
+
+                            "STOP" -> {
+                                writer.write("STOPPING\n")
+                                writer.flush()
+
+                                mainHandler.post {
+                                    finishRecording(true)
+                                }
+                            }
+                        }
+                    }
+                }
+            } catch (e: IOException) {
+                if (serverRunning) {
+                    android.util.Log.e(
+                        "GDRecord",
+                        "Socket server error",
+                        e
+                    )
+                }
+            }
+        }.apply {
+            name = "GDRecordCommandServer"
+            start()
+        }
+    }
+
     private fun startRecording(intent: Intent) {
         try {
             cleaned = false
@@ -144,6 +194,9 @@ class ScreenCaptureService : Service() {
                     0
                 }
             )
+
+            // 소켓 서버를 먼저 준비한다.
+            startCommandServer()
 
             val resultCode = intent.getIntExtra(
                 EXTRA_RESULT_CODE,
@@ -286,8 +339,6 @@ class ScreenCaptureService : Service() {
             recordingStarted = true
             updateStatus(true)
 
-            startCommandServer()
-
             android.util.Log.i(
                 "GDRecord",
                 "Recording started"
@@ -296,67 +347,10 @@ class ScreenCaptureService : Service() {
         } catch (e: Exception) {
             android.util.Log.e(
                 "GDRecord",
-                "녹화 시작 실패",
+                "Recording start failed",
                 e
             )
             finishRecording(true)
-        }
-    }
-
-    private fun startCommandServer() {
-        serverRunning = true
-
-        commandServer = LocalServerSocket(SOCKET_NAME)
-
-        serverThread = Thread {
-            try {
-                while (serverRunning) {
-                    val client = commandServer?.accept() ?: break
-
-                    client.use { socket ->
-                        val reader = BufferedReader(
-                            InputStreamReader(socket.inputStream)
-                        )
-
-                        val writer = BufferedWriter(
-                            OutputStreamWriter(socket.outputStream)
-                        )
-
-                        when (reader.readLine()) {
-                            "STATUS" -> {
-                                writer.write(
-                                    if (recordingStarted) {
-                                        "RECORDING\n"
-                                    } else {
-                                        "IDLE\n"
-                                    }
-                                )
-                                writer.flush()
-                            }
-
-                            "STOP" -> {
-                                writer.write("STOPPING\n")
-                                writer.flush()
-
-                                mainHandler.postDelayed({
-                                    finishRecording(true)
-                                }, 150)
-                            }
-                        }
-                    }
-                }
-            } catch (e: IOException) {
-                if (serverRunning) {
-                    android.util.Log.e(
-                        "GDRecord",
-                        "명령 서버 오류",
-                        e
-                    )
-                }
-            }
-        }.apply {
-            name = "GDRecordCommandServer"
-            start()
         }
     }
 
@@ -365,6 +359,7 @@ class ScreenCaptureService : Service() {
 
         cleaned = true
         recordingStarted = false
+        updateStatus(false)
 
         serverRunning = false
 
@@ -387,7 +382,7 @@ class ScreenCaptureService : Service() {
             } catch (e: Exception) {
                 android.util.Log.e(
                     "GDRecord",
-                    "영상 마무리 실패",
+                    "Video finalization failed",
                     e
                 )
 
@@ -419,12 +414,10 @@ class ScreenCaptureService : Service() {
         } catch (e: Exception) {
             android.util.Log.e(
                 "GDRecord",
-                "정리 실패",
+                "Cleanup failed",
                 e
             )
         } finally {
-            updateStatus(false)
-
             stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
         }

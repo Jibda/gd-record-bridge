@@ -8,6 +8,7 @@ import android.view.Gravity
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.TextView
+import android.widget.Toast
 
 class MainActivity : Activity() {
 
@@ -41,8 +42,11 @@ class MainActivity : Activity() {
 
         val recordButton = Button(this).apply {
             text = "화면 녹화 시작"
+
             setOnClickListener {
-                val intent = projectionManager.createScreenCaptureIntent()
+                val intent =
+                    projectionManager.createScreenCaptureIntent()
+
                 startActivityForResult(intent, 1001)
             }
         }
@@ -63,12 +67,23 @@ class MainActivity : Activity() {
         super.onActivityResult(requestCode, resultCode, data)
 
         if (requestCode == 1001) {
-            statusText.text =
-                if (resultCode == RESULT_OK && data != null) {
-                    "화면 녹화 권한 허용됨"
-                } else {
-                    "화면 녹화 권한 거부됨"
-                }
+            if (resultCode == RESULT_OK && data != null) {
+                statusText.text = "화면 녹화 권한 허용됨"
+                Toast.makeText(
+                    this,
+                    "권한 허용 성공!",
+                    Toast.LENGTH_LONG
+                ).show()
+            } else {
+                statusText.text =
+                    "권한 거부 또는 결과 수신 실패"
+
+                Toast.makeText(
+                    this,
+                    "권한을 다시 확인해 주세요.",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
         }
     }
 }

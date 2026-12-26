@@ -7,6 +7,7 @@ import android.content.pm.ServiceInfo
 import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
 import android.media.MediaRecorder
+import android.media.audiofx.NoiseSuppressor
 import android.media.projection.MediaProjection
 import android.media.projection.MediaProjectionManager
 import android.os.*
@@ -43,6 +44,7 @@ class ScreenCaptureService : Service() {
     private var projectionCallback: MediaProjection.Callback? = null
     private var virtualDisplay: VirtualDisplay? = null
     private var recorder: MediaRecorder? = null
+    private var noiseSuppressor: NoiseSuppressor? = null
     private var fileDescriptor: ParcelFileDescriptor? = null
     private var outputUri: Uri? = null
 
@@ -242,6 +244,35 @@ class ScreenCaptureService : Service() {
                 prepare()
             }
 
+            // 마이크 잡음 억제 기능
+            try {
+                if (NoiseSuppressor.isAvailable()) {
+                    noiseSuppressor = NoiseSuppressor.create(
+                        recorder!!.audioSessionId
+                    )
+
+                    noiseSuppressor?.enabled = true
+
+                    android.util.Log.i(
+                        "GDRecord",
+                        "Noise suppressor enabled"
+                    )
+                } else {
+                    android.util.Log.w(
+                        "GDRecord",
+                        "Noise suppressor unavailable"
+                    )
+                }
+            } catch (e: Exception) {
+                android.util.Log.e(
+                    "GDRecord",
+                    "Noise suppressor setup failed",
+                    e
+                )
+                noiseSuppressor?.release()
+                noiseSuppressor = null
+            }
+
             projectionCallback =
                 object : MediaProjection.Callback() {
                     override fun onStop() {
@@ -318,6 +349,9 @@ class ScreenCaptureService : Service() {
             recorder?.release()
             recorder = null
 
+            noiseSuppressor?.release()
+            noiseSuppressor = null
+
             projectionCallback?.let {
                 projection?.unregisterCallback(it)
             }
@@ -342,6 +376,9 @@ class ScreenCaptureService : Service() {
                 e
             )
         } finally {
+            noiseSuppressor?.release()
+            noiseSuppressor = null
+
             stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
         }

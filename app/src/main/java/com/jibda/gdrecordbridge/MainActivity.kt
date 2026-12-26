@@ -6,6 +6,7 @@ import android.app.Activity
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.media.projection.MediaProjectionManager
+import android.net.Uri
 import android.os.Bundle
 import android.view.Gravity
 import android.widget.Button
@@ -60,6 +61,28 @@ class MainActivity : Activity() {
         layout.addView(recordButton)
 
         setContentView(layout)
+
+        handleStartLink(intent)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleStartLink(intent)
+    }
+
+    private fun handleStartLink(intent: Intent?) {
+        if (intent?.action == Intent.ACTION_VIEW &&
+            intent.data?.scheme == "gdrecordbridge" &&
+            intent.data?.host == "start"
+        ) {
+            statusText.text = "녹화 요청을 받았습니다."
+            Toast.makeText(
+                this,
+                "녹화 버튼을 눌러 시작하세요.",
+                Toast.LENGTH_LONG
+            ).show()
+        }
     }
 
     private fun requestAudioPermission() {
@@ -95,11 +118,6 @@ class MainActivity : Activity() {
                 requestScreenCapture()
             } else {
                 statusText.text = "마이크 권한이 거부됨"
-                Toast.makeText(
-                    this,
-                    "마이크 권한을 허용해야 합니다.",
-                    Toast.LENGTH_LONG
-                ).show()
             }
         }
     }

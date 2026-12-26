@@ -9,13 +9,11 @@ import android.hardware.display.VirtualDisplay
 import android.media.MediaRecorder
 import android.media.projection.MediaProjection
 import android.media.projection.MediaProjectionManager
-import android.net.LocalServerSocket
 import android.os.*
 import android.provider.MediaStore
 import android.content.ContentValues
 import android.net.Uri
 import android.view.WindowManager
-import java.io.*
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -26,15 +24,12 @@ class ScreenCaptureService : Service() {
         const val ACTION_START = "GD_RECORD_START"
         const val ACTION_STOP = "GD_RECORD_STOP"
 
-        const val EXTRA_RECORDING = "recording"
         const val EXTRA_RESULT_CODE = "resultCode"
         const val EXTRA_DATA = "data"
 
         private const val CHANNEL_ID = "gd_record_channel"
         private const val PREFS = "gd_record_status"
         private const val KEY_RECORDING = "recording"
-
-        const val SOCKET_NAME = "gd_record_bridge"
 
         fun isRecording(context: Context): Boolean {
             return context.getSharedPreferences(
@@ -51,17 +46,8 @@ class ScreenCaptureService : Service() {
     private var fileDescriptor: ParcelFileDescriptor? = null
     private var outputUri: Uri? = null
 
-    @Volatile
     private var recordingStarted = false
-
-    @Volatile
-    private var serverRunning = false
-
     private var cleaned = true
-    private var commandServer: LocalServerSocket? = null
-    private var serverThread: Thread? = null
-
-    private val mainHandler = Handler(Looper.getMainLooper())
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -78,7 +64,15 @@ class ScreenCaptureService : Service() {
             }
 
             ACTION_STOP -> {
-                finishRecording(true)
+                if (cleaned) {
+                    stopSelf()
+                } else {
+                    finishRecording(true)
+                }
+            }
+
+            else -> {
+                if (cleaned) stopSelf()
             }
         }
 
@@ -120,64 +114,6 @@ class ScreenCaptureService : Service() {
             .build()
     }
 
-    private fun startCommandServer() {
-        if (serverRunning) return
-
-        commandServer = LocalServerSocket(SOCKET_NAME)
-        serverRunning = true
-
-        serverThread = Thread {
-            try {
-                while (serverRunning) {
-                    val client = commandServer?.accept() ?: break
-
-                    client.use { socket ->
-                        val reader = BufferedReader(
-                            InputStreamReader(socket.inputStream)
-                        )
-
-                        val writer = BufferedWriter(
-                            OutputStreamWriter(socket.outputStream)
-                        )
-
-                        when (reader.readLine()) {
-                            "STATUS" -> {
-                                writer.write(
-                                    if (recordingStarted) {
-                                        "RECORDING\n"
-                                    } else {
-                                        "IDLE\n"
-                                    }
-                                )
-                                writer.flush()
-                            }
-
-                            "STOP" -> {
-                                writer.write("STOPPING\n")
-                                writer.flush()
-
-                                mainHandler.post {
-                                    finishRecording(true)
-                                }
-                            }
-                        }
-                    }
-                }
-            } catch (e: IOException) {
-                if (serverRunning) {
-                    android.util.Log.e(
-                        "GDRecord",
-                        "Socket server error",
-                        e
-                    )
-                }
-            }
-        }.apply {
-            name = "GDRecordCommandServer"
-            start()
-        }
-    }
-
     private fun startRecording(intent: Intent) {
         try {
             cleaned = false
@@ -194,9 +130,6 @@ class ScreenCaptureService : Service() {
                     0
                 }
             )
-
-            // 소켓 서버를 먼저 준비한다.
-            startCommandServer()
 
             val resultCode = intent.getIntExtra(
                 EXTRA_RESULT_CODE,
@@ -318,7 +251,7 @@ class ScreenCaptureService : Service() {
 
             projection?.registerCallback(
                 projectionCallback!!,
-                mainHandler
+                Handler(Looper.getMainLooper())
             )
 
             virtualDisplay = projection?.createVirtualDisplay(
@@ -360,15 +293,6 @@ class ScreenCaptureService : Service() {
         cleaned = true
         recordingStarted = false
         updateStatus(false)
-
-        serverRunning = false
-
-        try {
-            commandServer?.close()
-        } catch (_: Exception) {
-        }
-
-        commandServer = null
 
         var saveSucceeded = false
 
@@ -434,14 +358,6 @@ class ScreenCaptureService : Service() {
 
     override fun onDestroy() {
         finishRecording(true)
-
-        serverRunning = false
-
-        try {
-            commandServer?.close()
-        } catch (_: Exception) {
-        }
-
         super.onDestroy()
     }
 }

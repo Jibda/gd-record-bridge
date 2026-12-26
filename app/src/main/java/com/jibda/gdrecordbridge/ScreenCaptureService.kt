@@ -68,7 +68,7 @@ class ScreenCaptureService : Service() {
             if (Build.VERSION.SDK_INT >= 26) CHANNEL_ID else ""
         )
             .setContentTitle("GD Record")
-            .setContentText("화면 녹화 중")
+            .setContentText("영상과 마이크 녹음 중")
             .setSmallIcon(android.R.drawable.presence_video_online)
             .build()
     }
@@ -79,7 +79,14 @@ class ScreenCaptureService : Service() {
 
             val notification = createNotification()
 
-            if (Build.VERSION.SDK_INT >= 29) {
+            if (Build.VERSION.SDK_INT >= 30) {
+                startForeground(
+                    1,
+                    notification,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION or
+                        ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+                )
+            } else if (Build.VERSION.SDK_INT >= 29) {
                 startForeground(
                     1,
                     notification,
@@ -122,7 +129,10 @@ class ScreenCaptureService : Service() {
             ).format(Date())
 
             val values = ContentValues().apply {
-                put(MediaStore.Video.Media.DISPLAY_NAME, "GDRecord_$timestamp.mp4")
+                put(
+                    MediaStore.Video.Media.DISPLAY_NAME,
+                    "GDRecord_$timestamp.mp4"
+                )
                 put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
                 put(
                     MediaStore.Video.Media.RELATIVE_PATH,
@@ -148,12 +158,21 @@ class ScreenCaptureService : Service() {
             }
 
             recorder?.apply {
+                setAudioSource(MediaRecorder.AudioSource.MIC)
                 setVideoSource(MediaRecorder.VideoSource.SURFACE)
+
                 setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
+
+                setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
+                setAudioSamplingRate(44100)
+                setAudioChannels(1)
+                setAudioEncodingBitRate(128000)
+
                 setVideoEncoder(MediaRecorder.VideoEncoder.H264)
                 setVideoSize(width, height)
                 setVideoFrameRate(30)
                 setVideoEncodingBitRate(8_000_000)
+
                 setOutputFile(fileDescriptor!!.fileDescriptor)
                 prepare()
             }

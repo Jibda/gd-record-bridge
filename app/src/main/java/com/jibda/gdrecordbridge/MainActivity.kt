@@ -23,6 +23,8 @@ class MainActivity : Activity() {
     private val requestCode = 1001
     private val audioPermissionCode = 1002
 
+    private var launchedByLink = false
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
@@ -62,26 +64,26 @@ class MainActivity : Activity() {
 
         setContentView(layout)
 
-        handleStartLink(intent)
+        handleLink(intent)
     }
 
-    override fun onNewIntent(intent: Intent) {
-        super.onNewIntent(intent)
-        setIntent(intent)
-        handleStartLink(intent)
-    }
+    private fun handleLink(intent: Intent?) {
+        if (intent?.action != Intent.ACTION_VIEW) return
 
-    private fun handleStartLink(intent: Intent?) {
-        if (intent?.action == Intent.ACTION_VIEW &&
-            intent.data?.scheme == "gdrecordbridge" &&
-            intent.data?.host == "start"
-        ) {
-            statusText.text = "녹화 요청을 받았습니다."
-            Toast.makeText(
-                this,
-                "녹화 버튼을 눌러 시작하세요.",
-                Toast.LENGTH_LONG
-            ).show()
+        val uri: Uri = intent.data ?: return
+
+        if (uri.scheme != "gdrecordbridge") return
+
+        launchedByLink = true
+
+        when (uri.host) {
+            "start" -> requestAudioPermission()
+
+            "stop" -> stopRecordingFromLink()
+
+            else -> {
+                launchedByLink = false
+            }
         }
     }
 
@@ -118,13 +120,16 @@ class MainActivity : Activity() {
                 requestScreenCapture()
             } else {
                 statusText.text = "마이크 권한이 거부됨"
+                if (launchedByLink) finish()
             }
         }
     }
 
     private fun requestScreenCapture() {
-        val intent = projectionManager.createScreenCaptureIntent()
-        startActivityForResult(intent, requestCode)
+        val captureIntent =
+            projectionManager.createScreenCaptureIntent()
+
+        startActivityForResult(captureIntent, requestCode)
     }
 
     @Deprecated("Deprecated in Android")
@@ -155,33 +160,55 @@ class MainActivity : Activity() {
 
             try {
                 startForegroundService(serviceIntent)
+
                 statusText.text = "녹화 시작 요청됨"
                 recordButton.text = "녹화 중지"
                 recordButton.setOnClickListener {
                     stopRecording()
                 }
+
+                if (launchedByLink) {
+                    finish()
+                }
             } catch (e: Exception) {
                 statusText.text = "서비스 시작 실패"
+
                 Toast.makeText(
                     this,
                     e.message ?: "알 수 없는 오류",
                     Toast.LENGTH_LONG
                 ).show()
+
+                if (launchedByLink) finish()
             }
         } else {
             statusText.text = "화면 녹화 권한 거부됨"
+
+            if (launchedByLink) finish()
         }
     }
 
-    private fun stopRecording() {
-        val intent = Intent(
+    private fun stopRecordingFromLink() {
+        val serviceIntent = Intent(
             this,
             ScreenCaptureService::class.java
         ).apply {
             action = ScreenCaptureService.ACTION_STOP
         }
 
-        startService(intent)
+        startService(serviceIntent)
+        finish()
+    }
+
+    private fun stopRecording() {
+        val serviceIntent = Intent(
+            this,
+            ScreenCaptureService::class.java
+        ).apply {
+            action = ScreenCaptureService.ACTION_STOP
+        }
+
+        startService(serviceIntent)
 
         statusText.text = "녹화 종료 요청됨"
         recordButton.text = "화면 녹화 시작"

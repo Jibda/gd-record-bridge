@@ -18,24 +18,19 @@ class MainActivity : Activity() {
 
     companion object {
         private const val TAG = "GDRecordBridge"
+        private const val REQUEST_SCREEN_CAPTURE = 1001
+        private const val REQUEST_AUDIO_PERMISSION = 1002
     }
 
     private lateinit var statusText: TextView
     private lateinit var recordButton: Button
     private lateinit var projectionManager: MediaProjectionManager
 
-    private val requestCode = 1001
-    private val audioPermissionCode = 1002
-
     private var launchedByLink = false
     private var permissionFlowActive = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-
-        Log.i(TAG, "ON CREATE")
-        Log.i(TAG, "ACTION: ${intent?.action}")
-        Log.i(TAG, "DATA: ${intent?.data}")
 
         projectionManager =
             getSystemService(MEDIA_PROJECTION_SERVICE)
@@ -63,7 +58,6 @@ class MainActivity : Activity() {
         recordButton = Button(this).apply {
             text = "화면 녹화 시작"
             setOnClickListener {
-                Log.i(TAG, "MANUAL RECORD BUTTON")
                 requestAudioPermission()
             }
         }
@@ -74,88 +68,43 @@ class MainActivity : Activity() {
 
         setContentView(layout)
 
-        handleLink(intent)
+        handleStartLink(intent)
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-
-        Log.i(TAG, "ON NEW INTENT")
-        Log.i(TAG, "ACTION: ${intent.action}")
-        Log.i(TAG, "DATA: ${intent.data}")
-
-        handleLink(intent)
+        handleStartLink(intent)
     }
 
-    private fun handleLink(intent: Intent?) {
-        Log.i(TAG, "HANDLE LINK")
-
-        if (intent?.action != Intent.ACTION_VIEW) {
-            Log.w(TAG, "NOT A VIEW INTENT")
-            return
-        }
-
-        Log.i(TAG, "VIEW INTENT RECEIVED")
-
-        when {
+    private fun handleStartLink(intent: Intent?) {
+        if (
+            intent?.action == Intent.ACTION_VIEW &&
             intent.data?.scheme == "gdrecordbridge" &&
-            intent.data?.host == "start" -> {
-
-                Log.i(TAG, "START LINK RECEIVED")
-
-                launchedByLink = true
-                statusText.text = "녹화 자동 시작 준비 중"
-
-                requestAudioPermission()
-            }
-
-            intent.data?.scheme == "gdrecordbridge" &&
-            intent.data?.host == "stop" -> {
-
-                Log.i(TAG, "STOP LINK RECEIVED")
-
-                val serviceIntent = Intent(
-                    this,
-                    ScreenCaptureService::class.java
-                ).apply {
-                    action = ScreenCaptureService.ACTION_STOP
-                }
-
-                startService(serviceIntent)
-                finish()
-            }
-
-            else -> {
-                Log.w(TAG, "UNKNOWN LINK: ${intent.data}")
-            }
+            intent.data?.host == "start"
+        ) {
+            launchedByLink = true
+            statusText.text = "녹화 시작 준비 중"
+            requestAudioPermission()
         }
     }
 
     private fun requestAudioPermission() {
-        if (permissionFlowActive) {
-            Log.w(TAG, "PERMISSION FLOW ALREADY ACTIVE")
-            return
-        }
+        if (permissionFlowActive) return
 
         permissionFlowActive = true
 
-        Log.i(TAG, "AUDIO PERMISSION CHECK")
-
         if (
-            checkSelfPermission(Manifest.permission.RECORD_AUDIO)
-            == PackageManager.PERMISSION_GRANTED
+            checkSelfPermission(Manifest.permission.RECORD_AUDIO) ==
+            PackageManager.PERMISSION_GRANTED
         ) {
-            Log.i(TAG, "AUDIO PERMISSION ALREADY GRANTED")
             requestScreenCapture()
         } else {
-            Log.i(TAG, "REQUESTING AUDIO PERMISSION")
-
             statusText.text = "마이크 권한 요청 중"
 
             requestPermissions(
                 arrayOf(Manifest.permission.RECORD_AUDIO),
-                audioPermissionCode
+                REQUEST_AUDIO_PERMISSION
             )
         }
     }
@@ -171,24 +120,19 @@ class MainActivity : Activity() {
             grantResults
         )
 
-        if (requestCode == audioPermissionCode) {
-            Log.i(TAG, "AUDIO PERMISSION RESULT")
-
+        if (requestCode == REQUEST_AUDIO_PERMISSION) {
             if (
                 grantResults.isNotEmpty() &&
                 grantResults[0] == PackageManager.PERMISSION_GRANTED
             ) {
-                Log.i(TAG, "AUDIO PERMISSION GRANTED")
                 requestScreenCapture()
             } else {
-                Log.e(TAG, "AUDIO PERMISSION DENIED")
-
                 permissionFlowActive = false
-                statusText.text = "마이크 권한이 거부됨"
+                statusText.text = "마이크 권한이 필요합니다."
 
                 Toast.makeText(
                     this,
-                    "마이크 권한이 필요합니다.",
+                    "마이크 권한을 허용해 주세요.",
                     Toast.LENGTH_LONG
                 ).show()
             }
@@ -196,19 +140,17 @@ class MainActivity : Activity() {
     }
 
     private fun requestScreenCapture() {
-        Log.i(TAG, "SCREEN CAPTURE REQUEST")
-
         statusText.text = "화면 녹화 권한 요청 중"
 
         try {
             startActivityForResult(
                 projectionManager.createScreenCaptureIntent(),
-                requestCode
+                REQUEST_SCREEN_CAPTURE
             )
         } catch (e: Exception) {
-            Log.e(TAG, "SCREEN CAPTURE REQUEST FAILED", e)
             permissionFlowActive = false
             statusText.text = "화면 녹화 권한 요청 실패"
+            Log.e(TAG, "Screen capture request failed", e)
         }
     }
 
@@ -220,27 +162,20 @@ class MainActivity : Activity() {
     ) {
         super.onActivityResult(requestCode, resultCode, data)
 
-        if (requestCode != this.requestCode) return
-
-        Log.i(TAG, "SCREEN CAPTURE RESULT: $resultCode")
+        if (requestCode != REQUEST_SCREEN_CAPTURE) return
 
         permissionFlowActive = false
 
         if (resultCode == RESULT_OK && data != null) {
-
-            Log.i(TAG, "STARTING RECORDING SERVICE")
-
             val serviceIntent = Intent(
                 this,
                 ScreenCaptureService::class.java
             ).apply {
                 action = ScreenCaptureService.ACTION_START
-
                 putExtra(
                     ScreenCaptureService.EXTRA_RESULT_CODE,
                     resultCode
                 )
-
                 putExtra(
                     ScreenCaptureService.EXTRA_DATA,
                     data
@@ -256,22 +191,17 @@ class MainActivity : Activity() {
                 if (launchedByLink) {
                     finish()
                 }
-
             } catch (e: Exception) {
-                Log.e(TAG, "SERVICE START FAILED", e)
-
                 statusText.text = "서비스 시작 실패"
-
+                Log.e(TAG, "Service start failed", e)
                 Toast.makeText(
                     this,
                     e.message ?: "알 수 없는 오류",
                     Toast.LENGTH_LONG
                 ).show()
             }
-
         } else {
-            Log.e(TAG, "SCREEN CAPTURE PERMISSION DENIED")
-            statusText.text = "화면 녹화 권한 거부됨"
+            statusText.text = "화면 녹화 권한이 거부되었습니다."
         }
     }
 }

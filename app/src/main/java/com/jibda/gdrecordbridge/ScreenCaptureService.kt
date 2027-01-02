@@ -12,35 +12,28 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
-import android.media.AudioFormat
-import android.media.AudioRecord
-import android.media.MediaCodec
-import android.media.MediaCodecInfo
-import android.media.MediaFormat
-import android.media.MediaMuxer
 import android.media.MediaRecorder
 import android.media.projection.MediaProjection
 import android.media.projection.MediaProjectionManager
-import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.os.ParcelFileDescriptor
 import android.provider.MediaStore
-import android.util.Log
+import android.net.Uri
 import android.view.WindowManager
+import android.util.Log
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
-import kotlin.math.PI
-import kotlin.math.exp
 
 class ScreenCaptureService : Service() {
 
     companion object {
         const val ACTION_START = "GD_RECORD_START"
         const val ACTION_STOP = "GD_RECORD_STOP"
+
         const val EXTRA_RESULT_CODE = "resultCode"
         const val EXTRA_DATA = "data"
 
@@ -48,11 +41,6 @@ class ScreenCaptureService : Service() {
         private const val CHANNEL_ID = "gd_record_channel"
         private const val PREFS = "gd_record_status"
         private const val KEY_RECORDING = "recording"
-
-        private const val SAMPLE_RATE = 44100
-        private const val AUDIO_BITRATE = 128000
-        private const val VIDEO_BITRATE = 6_000_000
-        private const val FPS = 30
 
         fun isRecording(context: Context): Boolean {
             return context.getSharedPreferences(
@@ -65,31 +53,12 @@ class ScreenCaptureService : Service() {
     private var projection: MediaProjection? = null
     private var projectionCallback: MediaProjection.Callback? = null
     private var virtualDisplay: VirtualDisplay? = null
-
-    private var videoEncoder: MediaCodec? = null
-    private var audioEncoder: MediaCodec? = null
-    private var audioRecord: AudioRecord? = null
-    private var muxer: MediaMuxer? = null
-
+    private var recorder: MediaRecorder? = null
     private var fileDescriptor: ParcelFileDescriptor? = null
     private var outputUri: Uri? = null
 
-    private var videoTrack = -1
-    private var audioTrack = -1
-
-    @Volatile
-    private var muxerStarted = false
-
-    @Volatile
-    private var stopRequested = false
-
     private var recordingStarted = false
     private var cleaned = true
-
-    private var audioThread: Thread? = null
-    private var videoThread: Thread? = null
-
-    private val muxerLock = Object()
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -159,10 +128,7 @@ class ScreenCaptureService : Service() {
     private fun startRecording(intent: Intent) {
         try {
             cleaned = false
-            stopRequested = false
-            muxerStarted = false
-            videoTrack = -1
-            audioTrack = -1
+            recordingStarted = false
 
             startForeground(
                 1,
@@ -227,6 +193,8 @@ class ScreenCaptureService : Service() {
             val height =
                 ((originalHeight * scale).toInt()) and -2
 
+            val density = metrics.densityDpi
+
             val timestamp = SimpleDateFormat(
                 "yyyyMMdd_HHmmss",
                 Locale.US
@@ -261,13 +229,31 @@ class ScreenCaptureService : Service() {
                 "영상 파일을 열 수 없습니다."
             )
 
-            muxer = MediaMuxer(
-                fileDescriptor!!.fileDescriptor,
-                MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4
-            )
+            recorder = if (Build.VERSION.SDK_INT >= 31) {
+                MediaRecorder(this)
+            } else {
+                @Suppress("DEPRECATION")
+                MediaRecorder()
+            }
 
-            setupVideoEncoder(width, height)
-            setupAudioEncoder()
+            recorder?.apply {
+                setAudioSource(MediaRecorder.AudioSource.MIC)
+                setVideoSource(MediaRecorder.VideoSource.SURFACE)
+                setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
+
+                setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
+                setAudioSamplingRate(44100)
+                setAudioChannels(1)
+                setAudioEncodingBitRate(128000)
+
+                setVideoEncoder(MediaRecorder.VideoEncoder.H264)
+                setVideoSize(width, height)
+                setVideoFrameRate(30)
+                setVideoEncodingBitRate(6_000_000)
+
+                setOutputFile(fileDescriptor!!.fileDescriptor)
+                prepare()
+            }
 
             projectionCallback =
                 object : MediaProjection.Callback() {
@@ -285,32 +271,16 @@ class ScreenCaptureService : Service() {
                 "GDRecord",
                 width,
                 height,
-                metrics.densityDpi,
+                density,
                 DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
-                videoEncoder?.createInputSurface(),
+                recorder?.surface,
                 null,
                 null
             ) ?: throw IllegalStateException(
                 "화면 캡처를 시작할 수 없습니다."
             )
 
-            videoEncoder?.start()
-            audioEncoder?.start()
-            audioRecord?.startRecording()
-
-            videoThread = Thread {
-                drainVideoEncoder()
-            }.apply {
-                name = "GDRecord-Video"
-                start()
-            }
-
-            audioThread = Thread {
-                recordAudio()
-            }.apply {
-                name = "GDRecord-Audio"
-                start()
-            }
+            recorder?.start()
 
             recordingStarted = true
             updateStatus(true)
@@ -323,376 +293,6 @@ class ScreenCaptureService : Service() {
         }
     }
 
-    private fun setupVideoEncoder(
-        width: Int,
-        height: Int
-    ) {
-        val format = MediaFormat.createVideoFormat(
-            MediaFormat.MIMETYPE_VIDEO_AVC,
-            width,
-            height
-        )
-
-        format.setInteger(
-            MediaFormat.KEY_COLOR_FORMAT,
-            MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface
-        )
-
-        format.setInteger(
-            MediaFormat.KEY_BIT_RATE,
-            VIDEO_BITRATE
-        )
-
-        format.setInteger(
-            MediaFormat.KEY_FRAME_RATE,
-            FPS
-        )
-
-        format.setInteger(
-            MediaFormat.KEY_I_FRAME_INTERVAL,
-            2
-        )
-
-        videoEncoder = MediaCodec.createEncoderByType(
-            MediaFormat.MIMETYPE_VIDEO_AVC
-        ).apply {
-            configure(
-                format,
-                null,
-                null,
-                MediaCodec.CONFIGURE_FLAG_ENCODE
-            )
-        }
-    }
-
-    private fun setupAudioEncoder() {
-        val minBuffer = AudioRecord.getMinBufferSize(
-            SAMPLE_RATE,
-            AudioFormat.CHANNEL_IN_MONO,
-            AudioFormat.ENCODING_PCM_16BIT
-        )
-
-        if (minBuffer <= 0) {
-            throw IllegalStateException(
-                "마이크 버퍼를 만들 수 없습니다."
-            )
-        }
-
-        val bufferSize = maxOf(minBuffer * 2, 8192)
-
-        audioRecord = AudioRecord(
-            MediaRecorder.AudioSource.MIC,
-            SAMPLE_RATE,
-            AudioFormat.CHANNEL_IN_MONO,
-            AudioFormat.ENCODING_PCM_16BIT,
-            bufferSize
-        )
-
-        if (audioRecord?.state != AudioRecord.STATE_INITIALIZED) {
-            throw IllegalStateException(
-                "마이크 초기화에 실패했습니다."
-            )
-        }
-
-        val format = MediaFormat.createAudioFormat(
-            MediaFormat.MIMETYPE_AUDIO_AAC,
-            SAMPLE_RATE,
-            1
-        )
-
-        format.setInteger(
-            MediaFormat.KEY_AAC_PROFILE,
-            MediaCodecInfo.CodecProfileLevel.AACObjectLC
-        )
-
-        format.setInteger(
-            MediaFormat.KEY_BIT_RATE,
-            AUDIO_BITRATE
-        )
-
-        format.setInteger(
-            MediaFormat.KEY_MAX_INPUT_SIZE,
-            bufferSize
-        )
-
-        audioEncoder = MediaCodec.createEncoderByType(
-            MediaFormat.MIMETYPE_AUDIO_AAC
-        ).apply {
-            configure(
-                format,
-                null,
-                null,
-                MediaCodec.CONFIGURE_FLAG_ENCODE
-            )
-        }
-    }
-
-    /*
-     * One-pole high-pass filter.
-     * Reduces low-frequency wind and handling rumble.
-     */
-    private fun recordAudio() {
-        val recorder = audioRecord ?: return
-        val encoder = audioEncoder ?: return
-
-        val samples = ShortArray(2048)
-
-        val cutoff = 100.0
-        val dt = 1.0 / SAMPLE_RATE
-        val rc = 1.0 / (2.0 * PI * cutoff)
-        val alpha = (rc / (rc + dt)).toFloat()
-
-        var previousInput = 0f
-        var previousOutput = 0f
-        var totalSamples = 0L
-
-        try {
-            while (!stopRequested) {
-                val count = recorder.read(
-                    samples,
-                    0,
-                    samples.size,
-                    AudioRecord.READ_BLOCKING
-                )
-
-                if (count <= 0) {
-                    if (stopRequested) break
-                    continue
-                }
-
-                val inputIndex =
-                    encoder.dequeueInputBuffer(10000)
-
-                if (inputIndex < 0) {
-                    drainAudioEncoder(false)
-                    continue
-                }
-
-                val inputBuffer =
-                    encoder.getInputBuffer(inputIndex)
-                        ?: continue
-
-                inputBuffer.clear()
-
-                for (i in 0 until count) {
-                    val input = samples[i].toFloat()
-
-                    val output = alpha *
-                        (previousOutput + input - previousInput)
-
-                    previousInput = input
-                    previousOutput = output
-
-                    val clipped = output
-                        .toInt()
-                        .coerceIn(-32768, 32767)
-
-                    inputBuffer.putShort(clipped.toShort())
-                }
-
-                val presentationTime =
-                    totalSamples * 1_000_000L / SAMPLE_RATE
-
-                encoder.queueInputBuffer(
-                    inputIndex,
-                    0,
-                    count * 2,
-                    presentationTime,
-                    0
-                )
-
-                totalSamples += count
-
-                drainAudioEncoder(false)
-            }
-
-            val eosIndex = encoder.dequeueInputBuffer(10000)
-
-            if (eosIndex >= 0) {
-                encoder.queueInputBuffer(
-                    eosIndex,
-                    0,
-                    0,
-                    totalSamples * 1_000_000L / SAMPLE_RATE,
-                    MediaCodec.BUFFER_FLAG_END_OF_STREAM
-                )
-            }
-
-            drainAudioEncoder(true)
-
-        } catch (e: Exception) {
-            if (!stopRequested) {
-                Log.e(TAG, "Audio recording failed", e)
-            }
-        }
-    }
-
-    private fun drainVideoEncoder() {
-        val encoder = videoEncoder ?: return
-        val info = MediaCodec.BufferInfo()
-
-        try {
-            var eos = false
-
-            while (!eos) {
-                val index = encoder.dequeueOutputBuffer(
-                    info,
-                    10000
-                )
-
-                when {
-                    index == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
-                        synchronized(muxerLock) {
-                            videoTrack = muxer!!.addTrack(
-                                encoder.outputFormat
-                            )
-                            startMuxerIfReady()
-                        }
-                    }
-
-                    index >= 0 -> {
-                        val buffer =
-                            encoder.getOutputBuffer(index)
-
-                        if (
-                            info.size > 0 &&
-                            buffer != null &&
-                            info.flags and
-                                MediaCodec.BUFFER_FLAG_CODEC_CONFIG == 0
-                        ) {
-                            writeSample(
-                                videoTrack,
-                                buffer,
-                                info
-                            )
-                        }
-
-                        if (
-                            info.flags and
-                                MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0
-                        ) {
-                            eos = true
-                        }
-
-                        encoder.releaseOutputBuffer(
-                            index,
-                            false
-                        )
-                    }
-                }
-            }
-
-        } catch (e: Exception) {
-            Log.e(TAG, "Video encoding failed", e)
-        }
-    }
-
-    private fun drainAudioEncoder(endOfStream: Boolean) {
-        val encoder = audioEncoder ?: return
-        val info = MediaCodec.BufferInfo()
-
-        var eos = false
-
-        while (!eos) {
-            val index = encoder.dequeueOutputBuffer(
-                info,
-                if (endOfStream) 10000 else 0
-            )
-
-            when {
-                index == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
-                    synchronized(muxerLock) {
-                        audioTrack = muxer!!.addTrack(
-                            encoder.outputFormat
-                        )
-                        startMuxerIfReady()
-                    }
-                }
-
-                index >= 0 -> {
-                    val buffer =
-                        encoder.getOutputBuffer(index)
-
-                    if (
-                        info.size > 0 &&
-                        buffer != null &&
-                        info.flags and
-                            MediaCodec.BUFFER_FLAG_CODEC_CONFIG == 0
-                    ) {
-                        writeSample(
-                            audioTrack,
-                            buffer,
-                            info
-                        )
-                    }
-
-                    if (
-                        info.flags and
-                            MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0
-                    ) {
-                        eos = true
-                    }
-
-                    encoder.releaseOutputBuffer(
-                        index,
-                        false
-                    )
-                }
-
-                else -> {
-                    if (!endOfStream) return
-                    if (stopRequested && index == MediaCodec.INFO_TRY_AGAIN_LATER) {
-                        Thread.sleep(5)
-                    }
-                }
-            }
-        }
-    }
-
-    private fun startMuxerIfReady() {
-        if (
-            !muxerStarted &&
-            videoTrack >= 0 &&
-            audioTrack >= 0
-        ) {
-            muxer?.start()
-            muxerStarted = true
-            muxerLock.notifyAll()
-            Log.i(TAG, "Muxer started")
-        }
-    }
-
-    private fun writeSample(
-        track: Int,
-        buffer: java.nio.ByteBuffer,
-        info: MediaCodec.BufferInfo
-    ) {
-        if (track < 0) return
-
-        synchronized(muxerLock) {
-            while (!muxerStarted && !cleaned) {
-                muxerLock.wait(100)
-            }
-
-            if (!muxerStarted || cleaned) return
-
-            val copy = MediaCodec.BufferInfo().apply {
-                set(
-                    info.offset,
-                    info.size,
-                    info.presentationTimeUs,
-                    info.flags
-                )
-            }
-
-            muxer?.writeSampleData(
-                track,
-                buffer,
-                copy
-            )
-        }
-    }
-
     private fun finishRecording(stopProjection: Boolean) {
         if (cleaned) return
 
@@ -700,62 +300,25 @@ class ScreenCaptureService : Service() {
         recordingStarted = false
         updateStatus(false)
 
-        stopRequested = true
+        var saveSucceeded = false
 
         try {
-            try {
-                audioRecord?.stop()
-            } catch (_: Exception) {
-            }
-
-            try {
-                videoEncoder?.signalEndOfInputStream()
-            } catch (e: Exception) {
-                Log.e(TAG, "Video EOS failed", e)
-            }
-
-            try {
-                audioThread?.join(5000)
-                videoThread?.join(5000)
-            } catch (_: InterruptedException) {
-                Thread.currentThread().interrupt()
-            }
-
             virtualDisplay?.release()
             virtualDisplay = null
 
             try {
-                audioEncoder?.stop()
-            } catch (_: Exception) {
-            }
+                recorder?.stop()
+                saveSucceeded = true
+            } catch (e: Exception) {
+                Log.e(TAG, "Video finalization failed", e)
 
-            try {
-                videoEncoder?.stop()
-            } catch (_: Exception) {
-            }
-
-            synchronized(muxerLock) {
-                if (muxerStarted) {
-                    try {
-                        muxer?.stop()
-                    } catch (e: Exception) {
-                        Log.e(TAG, "Muxer stop failed", e)
-                    }
+                outputUri?.let {
+                    contentResolver.delete(it, null, null)
                 }
-                muxerStarted = false
             }
 
-            muxer?.release()
-            muxer = null
-
-            audioEncoder?.release()
-            audioEncoder = null
-
-            videoEncoder?.release()
-            videoEncoder = null
-
-            audioRecord?.release()
-            audioRecord = null
+            recorder?.release()
+            recorder = null
 
             projectionCallback?.let {
                 projection?.unregisterCallback(it)
@@ -772,14 +335,10 @@ class ScreenCaptureService : Service() {
             fileDescriptor?.close()
             fileDescriptor = null
 
-            if (!muxerStarted && outputUri != null) {
-                // A valid MP4 is kept only when the muxer started.
-                // If it never started, remove the incomplete file.
-                contentResolver.delete(
-                    outputUri!!,
-                    null,
-                    null
-                )
+            if (!saveSucceeded) {
+                outputUri?.let {
+                    contentResolver.delete(it, null, null)
+                }
             }
 
             outputUri = null
@@ -787,9 +346,6 @@ class ScreenCaptureService : Service() {
         } catch (e: Exception) {
             Log.e(TAG, "Cleanup failed", e)
         } finally {
-            audioThread = null
-            videoThread = null
-
             try {
                 stopForeground(STOP_FOREGROUND_REMOVE)
             } catch (_: Exception) {
@@ -798,7 +354,14 @@ class ScreenCaptureService : Service() {
             stopSelf()
         }
 
-        Log.i(TAG, "Recording stopped")
+        Log.i(
+            TAG,
+            if (saveSucceeded) {
+                "Recording saved"
+            } else {
+                "Recording stopped without saved video"
+            }
+        )
     }
 
     override fun onDestroy() {

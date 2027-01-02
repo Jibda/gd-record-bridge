@@ -237,7 +237,9 @@ class ScreenCaptureService : Service() {
             }
 
             recorder?.apply {
-                setAudioSource(MediaRecorder.AudioSource.MIC)
+                setAudioSource(
+                    MediaRecorder.AudioSource.VOICE_RECOGNITION
+                )
                 setVideoSource(MediaRecorder.VideoSource.SURFACE)
                 setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
 
